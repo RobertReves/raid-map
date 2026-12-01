@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0d0e0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tarkov Map">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Tarkov Map</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0d0e0c; color: #d8d6cc; font: 16px/1.4 system-ui, sans-serif; }
+  form { width: min(320px, 86vw); display: grid; gap: 12px; text-align: center; }
+  input, button { font: inherit; min-height: 48px; border-radius: 8px; border: 1px solid #454a39; background: #23261e; color: inherit; padding: 0 12px; }
+  button { background: #b08d4a; color: #111; }
+</style>
+</head>
+<body>
+<form id="form">
+  <label for="password">Map password</label>
+  <input id="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" required>
+  <button>Open</button>
+  <div id="status" role="status"></div>
+</form>
+<script>
+(() => {
+  const DATA = 'data.bin?v=7c4a295f6b53';
+  const form = document.getElementById('form'), status = document.getElementById('status'), input = document.getElementById('password');
+  const say = (text) => { status.textContent = text; };
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  async function download() {
+    const cache = await caches.open('map');
+    let response = await cache.match(DATA);
+    if (!response) {
+      say('Downloading the map (about 20 MB)…');
+      response = await fetch(DATA);
+      if (!response.ok) throw new Error('Download failed (' + response.status + ').');
+      for (const old of await cache.keys()) if (old.url.includes('data.bin')) await cache.delete(old);
+      await cache.put(DATA, response.clone());
+    }
+    // the shell, for use without a connection; awaited because replacing the page would cancel it
+    await cache.addAll(['./', 'icon.png']).catch(() => {});
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async function deriveKey(password, salt) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, 256));
+  }
+
+  async function open(data, raw) {
+    const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    const packed = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.subarray(16, 28) }, key, data.subarray(28));
+    const html = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    localStorage.setItem('map.key', btoa(String.fromCharCode(...raw)));
+    document.open(); document.write(html); document.close();
+  }
+
+  async function start(password) {
+    try {
+      const data = await download();
+      const saved = localStorage.getItem('map.key');
+      if (!password && !saved) return say('');
+      say('Opening…');
+      const raw = password ? await deriveKey(password, data.subarray(0, 16)) : Uint8Array.from(atob(saved), (c) => c.charCodeAt(0));
+      await open(data, raw);
+    } catch (error) {
+      if (error.name === 'OperationError') { localStorage.removeItem('map.key'); say(password ? 'Wrong password.' : 'Please enter the password again.'); }
+      else say(error.message || 'Could not open the map.');
+    }
+  }
+
+  form.addEventListener('submit', (event) => { event.preventDefault(); start(input.value.trim()); });
+  start('');
+})();
+</script>
+</body>
+</html>
